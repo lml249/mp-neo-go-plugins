@@ -1,6 +1,10 @@
 // pack 按 manifest.yaml 构建并打包插件，再重新打开产物逐项自检。
 //
-// 用法（在仓库根目录）：go run ./scripts/pack.go all | <插件目录>...
+// 用法（在仓库根目录）：
+//
+//	go run ./scripts/pack.go all | <插件目录>...   打包并生成 dist/SHA256SUMS
+//	go run ./scripts/pack.go registry             打包全部插件并生成 registry.json
+//
 // 目标平台默认 linux/amd64，可用环境变量 GOOS_TARGET / GOARCH_TARGET 覆盖
 // （不使用 GOOS/GOARCH，否则 go run 会把本工具自身也交叉编译）。
 package main
@@ -11,6 +15,7 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"debug/elf"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -19,6 +24,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -26,7 +32,17 @@ import (
 	"github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk"
 )
 
-const manifestName = "manifest.yaml"
+const (
+	manifestName = "manifest.yaml"
+
+	registryFile = "registry.json"
+	registryName = "lml249 MP Neo Go 插件源"
+	releaseBase  = "https://github.com/lml249/mp-neo-go-plugins/releases/download"
+
+	// 插件源只发布这一个平台。
+	registryGOOS   = "linux"
+	registryGOARCH = "amd64"
+)
 
 // archiveTime 固定包内时间戳，使相同输入得到相同的包。
 var archiveTime = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -58,7 +74,14 @@ func main() {
 		goos:    envOr("GOOS_TARGET", "linux"),
 		goarch:  envOr("GOARCH_TARGET", "amd64"),
 	}
-	if err := run(os.Args[1:], opts, os.Stdout); err != nil {
+	var err error
+	if args := os.Args[1:]; len(args) == 1 && args[0] == "registry" {
+		// 插件源只发布 linux/amd64，不受 GOOS_TARGET / GOARCH_TARGET 影响。
+		err = runRegistry(options{distDir: opts.distDir, goos: registryGOOS, goarch: registryGOARCH}, os.Stdout)
+	} else {
+		err = run(args, opts, os.Stdout)
+	}
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "[pack] 失败:", err)
 		os.Exit(1)
 	}
@@ -150,7 +173,7 @@ func packPlugin(dir string, opts options, out io.Writer) error {
 	if err := writeArchive(partial, files); err != nil {
 		return fmt.Errorf("写入产物: %w", err)
 	}
-	listing, err := verifyArchive(partial, name, opts.goos, opts.goarch)
+	_, listing, err := verifyArchive(partial, name, opts.goos, opts.goarch)
 	if err != nil {
 		return fmt.Errorf("产物自检: %w", err)
 	}
@@ -251,14 +274,36 @@ func checkRegularFile(dir, rel string) error {
 	return nil
 }
 
+// buildEnv 固定所有会改变产物的 Go 环境变量，使包哈希只取决于源码与 Go 版本。
+// GOENV=off 用于忽略 go env -w 写入的设置：对那些设置，仅把环境变量置空并不能覆盖。
+func buildEnv(opts options) []string {
+	return []string{
+		"GOENV=off",
+		"GOFLAGS=",
+		"GOEXPERIMENT=",
+		"GOFIPS140=off",
+		"GOWORK=off",
+		"CGO_ENABLED=0",
+		"GOOS=" + opts.goos,
+		"GOARCH=" + opts.goarch,
+		// 以下各项只对相应架构生效。
+		"GO386=sse2",
+		"GOAMD64=v1",
+		"GOARM=7",
+		"GOARM64=v8.0",
+		"GORISCV64=rva20u64",
+	}
+}
+
 func buildBinary(dir, binary, output string, opts options) error {
 	pkgDir := filepath.Join(dir, "cmd", filepath.FromSlash(binary))
 	if info, err := os.Stat(pkgDir); err != nil || !info.IsDir() {
 		pkgDir = dir
 	}
-	cmd := exec.Command("go", "build", "-trimpath", "-ldflags=-s -w", "-o", output, ".")
+	// -buildvcs=false：不写入提交号与工作树状态，否则提交前后构建出的包哈希不同。
+	cmd := exec.Command("go", "build", "-trimpath", "-buildvcs=false", "-ldflags=-s -w", "-o", output, ".")
 	cmd.Dir = pkgDir
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+opts.goos, "GOARCH="+opts.goarch)
+	cmd.Env = append(os.Environ(), buildEnv(opts)...)
 	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 	return cmd.Run()
 }
@@ -358,15 +403,16 @@ func writeArchive(dst string, files map[string]packFile) (err error) {
 }
 
 // verifyArchive 只依据产物本身的内容做检查，wantName 是它最终的文件名。
-func verifyArchive(archivePath, wantName, goos, goarch string) ([]string, error) {
+// 返回包内 manifest 与文件清单。
+func verifyArchive(archivePath, wantName, goos, goarch string) (*pluginsdk.Manifest, []string, error) {
 	f, err := os.Open(archivePath)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer f.Close()
 	gz, err := gzip.NewReader(f)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	type entry struct {
@@ -382,65 +428,65 @@ func verifyArchive(archivePath, wantName, goos, goarch string) ([]string, error)
 			break
 		}
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if hdr.Typeflag != tar.TypeReg {
-			return nil, fmt.Errorf("包内含非普通文件: %s", hdr.Name)
+			return nil, nil, fmt.Errorf("包内含非普通文件: %s", hdr.Name)
 		}
 		if path.IsAbs(hdr.Name) || strings.Contains(hdr.Name, `\`) || slices.Contains(strings.Split(hdr.Name, "/"), "..") || path.Clean(hdr.Name) != hdr.Name {
-			return nil, fmt.Errorf("包内路径不安全: %s", hdr.Name)
+			return nil, nil, fmt.Errorf("包内路径不安全: %s", hdr.Name)
 		}
 		if slices.ContainsFunc(strings.Split(hdr.Name, "/"), isJunk) {
-			return nil, fmt.Errorf("包内含系统垃圾文件: %s", hdr.Name)
+			return nil, nil, fmt.Errorf("包内含系统垃圾文件: %s", hdr.Name)
 		}
 		if _, dup := entries[hdr.Name]; dup {
-			return nil, fmt.Errorf("包内路径重复: %s", hdr.Name)
+			return nil, nil, fmt.Errorf("包内路径重复: %s", hdr.Name)
 		}
 		data, err := io.ReadAll(tr)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		entries[hdr.Name] = entry{mode: hdr.Mode, data: data}
 		listing = append(listing, fmt.Sprintf("%04o %10d  %s", hdr.Mode, len(data), hdr.Name))
 	}
 	if _, err := io.Copy(io.Discard, gz); err != nil { // 读完尾部以校验 gzip CRC
-		return nil, err
+		return nil, nil, err
 	}
 
 	rawManifest, ok := entries[manifestName]
 	if !ok {
-		return nil, errors.New("包内缺少 manifest.yaml")
+		return nil, nil, errors.New("包内缺少 manifest.yaml")
 	}
 	m, err := pluginsdk.ParseManifest(rawManifest.data)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if got := archiveFileName(m, goos, goarch); got != wantName {
-		return nil, fmt.Errorf("包名 %s 与包内 manifest 不一致（应为 %s）", wantName, got)
+		return nil, nil, fmt.Errorf("包名 %s 与包内 manifest 不一致（应为 %s）", wantName, got)
 	}
 
 	bin, ok := entries[path.Clean(m.Binary)]
 	if !ok {
-		return nil, fmt.Errorf("包内缺少二进制 %s", m.Binary)
+		return nil, nil, fmt.Errorf("包内缺少二进制 %s", m.Binary)
 	}
 	if bin.mode&0o111 != 0o111 {
-		return nil, fmt.Errorf("二进制 %s 没有可执行位（%04o）", m.Binary, bin.mode)
+		return nil, nil, fmt.Errorf("二进制 %s 没有可执行位（%04o）", m.Binary, bin.mode)
 	}
 	ef, err := elf.NewFile(bytes.NewReader(bin.data))
 	if err != nil {
-		return nil, fmt.Errorf("二进制 %s 不是有效 ELF: %w", m.Binary, err)
+		return nil, nil, fmt.Errorf("二进制 %s 不是有效 ELF: %w", m.Binary, err)
 	}
 	defer ef.Close()
 	if want := elfMachines[goarch]; ef.Machine != want {
-		return nil, fmt.Errorf("二进制架构 %v 与目标 %s（%v）不符", ef.Machine, goarch, want)
+		return nil, nil, fmt.Errorf("二进制架构 %v 与目标 %s（%v）不符", ef.Machine, goarch, want)
 	}
 
 	for _, ref := range referencedFiles(m) {
 		if e, ok := entries[ref]; !ok || len(e.data) == 0 {
-			return nil, fmt.Errorf("manifest 引用的 %s 在包内缺失或为空", ref)
+			return nil, nil, fmt.Errorf("manifest 引用的 %s 在包内缺失或为空", ref)
 		}
 	}
-	return listing, nil
+	return m, listing, nil
 }
 
 // writeChecksums 为 dist/ 下现有的全部包生成 SHA256SUMS，并回读核对。
@@ -494,4 +540,204 @@ func fileSHA256(p string) (string, error) {
 		return "", err
 	}
 	return fmt.Sprintf("%x", h.Sum(nil)), nil
+}
+
+// runRegistry 先重新打包全部插件（避免误用 dist/ 中的旧包），再生成 registry.json 并回读自检。
+func runRegistry(opts options, out io.Writer) error {
+	updatedAt, err := headCommitTime()
+	if err != nil {
+		return err
+	}
+	published, err := os.ReadFile(registryFile)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := run([]string{"all"}, opts, out); err != nil {
+		return err
+	}
+	distDir := opts.distDir
+	dirs, err := resolveDirs([]string{"all"})
+	if err != nil {
+		return err
+	}
+	raw, err := buildRegistry(dirs, distDir, updatedAt)
+	if err != nil {
+		return err
+	}
+	if err := checkPublished(published, raw); err != nil {
+		return err
+	}
+	if err := os.WriteFile(registryFile, raw, 0o644); err != nil {
+		return err
+	}
+	written, err := os.ReadFile(registryFile)
+	if err != nil {
+		return err
+	}
+	if err := verifyRegistry(written, dirs, distDir); err != nil {
+		return fmt.Errorf("%s 自检: %w", registryFile, err)
+	}
+	fmt.Fprintf(out, "[registry] %s 已生成并通过自检（%d 个插件，updated_at=%s）\n", registryFile, len(dirs), updatedAt)
+	return nil
+}
+
+// checkPublished 以仓库现有的 registry.json 为已发布版本的依据，禁止同一版本的产物发生变化：
+// 该版本的 Release 资产不会替换，索引中的摘要一旦改变，宿主下载后校验必然失败。
+// published 为空表示首次生成。
+func checkPublished(published, next []byte) error {
+	if len(published) == 0 {
+		return nil
+	}
+	var oldIndex, newIndex pluginsdk.RegistryIndex
+	if err := json.Unmarshal(published, &oldIndex); err != nil {
+		return fmt.Errorf("解析现有 %s: %w", registryFile, err)
+	}
+	if err := json.Unmarshal(next, &newIndex); err != nil {
+		return err
+	}
+	for _, n := range newIndex.Plugins {
+		for _, o := range oldIndex.Plugins {
+			if o.ID != n.ID || o.Version != n.Version {
+				continue
+			}
+			for platform, was := range o.Artifacts {
+				if now := n.Artifacts[platform]; now.SHA256 != was.SHA256 || now.Size != was.Size {
+					return fmt.Errorf("%s %s（%s）：该版本已发布，产物发生变化，请先升级版本号（已发布 sha256=%s size=%d，本次 sha256=%s size=%d）",
+						n.ID, n.Version, platform, was.SHA256, was.Size, now.SHA256, now.Size)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// headCommitTime 取 HEAD 的提交时间，使同一提交上重复生成的 registry.json 完全一致。
+func headCommitTime() (string, error) {
+	raw, err := exec.Command("git", "log", "-1", "--format=%cI").Output()
+	if err != nil {
+		return "", fmt.Errorf("读取 HEAD 提交时间: %w", err)
+	}
+	t, err := time.Parse(time.RFC3339, strings.TrimSpace(string(raw)))
+	if err != nil {
+		return "", err
+	}
+	return t.UTC().Format(time.RFC3339), nil
+}
+
+func buildRegistry(dirs []string, distDir, updatedAt string) ([]byte, error) {
+	index := pluginsdk.RegistryIndex{
+		SchemaVersion: pluginsdk.RegistrySchemaVersion,
+		Name:          registryName,
+		UpdatedAt:     updatedAt,
+	}
+	for _, dir := range dirs {
+		m, err := checkSource(dir)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", dir, err)
+		}
+		artifact, err := registryArtifact(m, distDir)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", dir, err)
+		}
+		index.Plugins = append(index.Plugins, registryEntry(m, artifact))
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(index); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// registryArtifact 读取 dist/ 中与 manifest 对应的包；包内 manifest 与源码不同说明包已过期。
+func registryArtifact(m *pluginsdk.Manifest, distDir string) (pluginsdk.RegistryArtifact, error) {
+	var none pluginsdk.RegistryArtifact
+	name := archiveFileName(m, registryGOOS, registryGOARCH)
+	p := filepath.Join(distDir, name)
+	packed, _, err := verifyArchive(p, name, registryGOOS, registryGOARCH)
+	if err != nil {
+		return none, err
+	}
+	if !reflect.DeepEqual(packed, m) {
+		return none, fmt.Errorf("%s 内的 manifest 与源码不一致，请重新打包", name)
+	}
+	sum, err := fileSHA256(p)
+	if err != nil {
+		return none, err
+	}
+	info, err := os.Stat(p)
+	if err != nil {
+		return none, err
+	}
+	return pluginsdk.RegistryArtifact{
+		URL:    fmt.Sprintf("%s/%s-v%s/%s", releaseBase, m.ID, m.Version, name),
+		SHA256: sum,
+		Size:   info.Size(),
+	}, nil
+}
+
+func registryEntry(m *pluginsdk.Manifest, artifact pluginsdk.RegistryArtifact) pluginsdk.RegistryPlugin {
+	return pluginsdk.RegistryPlugin{
+		ID:             m.ID,
+		Name:           m.Name,
+		Version:        m.Version,
+		APIVersion:     m.APIVersion,
+		Runtime:        m.Runtime,
+		Description:    m.Description,
+		Author:         m.Author,
+		AuthorURL:      m.AuthorURL,
+		Icon:           m.Icon,
+		Label:          m.Label,
+		MinCoreVersion: m.MinCoreVersion,
+		MaxCoreVersion: m.MaxCoreVersion,
+		Permissions:    m.Permissions,
+		Hooks:          m.Hooks,
+		Requires:       m.Requires,
+		Artifacts:      map[string]pluginsdk.RegistryArtifact{registryGOOS + "/" + registryGOARCH: artifact},
+	}
+}
+
+// verifyRegistry 按 SDK 的结构严格解析 raw，并逐条与源码 manifest 及 dist/ 中的包核对。
+// SDK 没有提供 registry 校验函数，因此这里自行比较。
+func verifyRegistry(raw []byte, dirs []string, distDir string) error {
+	var index pluginsdk.RegistryIndex
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&index); err != nil {
+		return err
+	}
+	if index.SchemaVersion != pluginsdk.RegistrySchemaVersion {
+		return fmt.Errorf("schema_version = %d", index.SchemaVersion)
+	}
+	if _, err := time.Parse(time.RFC3339, index.UpdatedAt); err != nil {
+		return fmt.Errorf("updated_at: %w", err)
+	}
+	if len(index.Plugins) != len(dirs) {
+		return fmt.Errorf("插件数 %d 与源码目录数 %d 不符", len(index.Plugins), len(dirs))
+	}
+	seen := map[string]bool{}
+	for i, dir := range dirs {
+		got := index.Plugins[i]
+		if seen[got.ID] {
+			return fmt.Errorf("插件 ID 重复: %s", got.ID)
+		}
+		seen[got.ID] = true
+		m, err := checkSource(dir)
+		if err != nil {
+			return fmt.Errorf("%s: %w", dir, err)
+		}
+		if got.ID != m.ID || got.Version != m.Version {
+			return fmt.Errorf("%s@%s 与 manifest %s@%s 不符", got.ID, got.Version, m.ID, m.Version)
+		}
+		want, err := registryArtifact(m, distDir)
+		if err != nil {
+			return fmt.Errorf("%s: %w", dir, err)
+		}
+		if a := got.Artifacts[registryGOOS+"/"+registryGOARCH]; len(got.Artifacts) != 1 || a != want {
+			return fmt.Errorf("%s 的 artifacts 与 dist/ 中的包不符: %+v", got.ID, got.Artifacts)
+		}
+	}
+	return nil
 }

@@ -1,0 +1,72 @@
+{
+  "schema_version": 1,
+  "name": "lml249 MP Neo Go 插件源",
+  "updated_at": "2026-12-22T02:41:21Z",
+  "plugins": [
+    {
+      "id": "DoubanSync",
+      "name": "豆瓣想看",
+      "version": "1.1.0",
+      "api_version": 1,
+      "runtime": "binary",
+      "description": "定时同步豆瓣用户想看 RSS 数据，经 TMDB 匹配与媒体库查重后自动添加订阅，可将豆瓣账号绑定到 Emby 用户（fork 自 ShowMak3r19/MoviePilot-Plugins，原移植自 jxxghp/MoviePilot-Plugins）。",
+      "author": "lml249 (fork of ShowMak3r19 / jxxghp)",
+      "author_url": "https://github.com/lml249/mp-neo-go-plugins",
+      "label": "订阅,豆瓣,自动化",
+      "min_core_version": "1.0.0",
+      "permissions": [
+        "kv:read",
+        "kv:write",
+        "config:read",
+        "config:write",
+        "metadata:read",
+        "mediaserver:read",
+        "subscribe:read",
+        "subscribe:write",
+        "notify:send"
+      ],
+      "requires": {},
+      "artifacts": {
+        "linux/amd64": {
+          "url": "https://github.com/lml249/mp-neo-go-plugins/releases/download/DoubanSync-v1.1.0/DoubanSync-1.1.0-linux-amd64.tar.gz",
+          "sha256": "b2f2182d808d53ab3bb800ba60707339168d88de2870c99e2e5e9caca203e5d6",
+          "size": 3522786
+        }
+      }
+    },
+    {
+      "id": "MuvyoSubscribeRouter",
+      "name": "Muvyo 完结订阅分流",
+      "version": "1.0.1",
+      "api_version": 1,
+      "runtime": "binary",
+      "description": "监听 MoviePilot 新增订阅，对已完结剧集（及可选电影）优先通过外置 Muvyo/MV3 盘搜、115 转存、内封中文字幕门禁、云盘整理与局部 Emby 刷新，失败无缝回退 PT。",
+      "author": "lml249",
+      "min_core_version": "1.0.2",
+      "permissions": [
+        "kv:read",
+        "kv:write",
+        "config:read",
+        "config:write",
+        "subscribe:read",
+        "subscribe:write",
+        "mediaserver:write",
+        "notify:send",
+        "event:emit",
+        "ui:esm"
+      ],
+      "requires": {
+        "binaries": [
+          "ffprobe"
+        ]
+      },
+      "artifacts": {
+        "linux/amd64": {
+          "url": "https://github.com/lml249/mp-neo-go-plugins/releases/download/MuvyoSubscribeRouter-v1.0.1/MuvyoSubscribeRouter-1.0.1-linux-amd64.tar.gz",
+          "sha256": "3129b0e41dc81870ee68f38608665d14d7cd84e5c94f163e487f10d68e61fe78",
+          "size": 3513328
+        }
+      }
+    }
+  ]
+}

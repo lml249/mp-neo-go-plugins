@@ -7,9 +7,11 @@ import (
 	"encoding/binary"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 const baseManifest = `api_version: 1
@@ -133,7 +135,7 @@ func TestPackProducesVerifiedArchive(t *testing.T) {
 		t.Fatal(err)
 	}
 	name := "Demo-0.1.0-linux-amd64.tar.gz"
-	listing, err := verifyArchive(filepath.Join(opts.distDir, name), name, "linux", "amd64")
+	_, listing, err := verifyArchive(filepath.Join(opts.distDir, name), name, "linux", "amd64")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,11 +148,249 @@ func TestPackProducesVerifiedArchive(t *testing.T) {
 	if got := strings.Join(names, ","); got != want {
 		t.Errorf("包内文件 = %s\nwant %s", got, want)
 	}
-	if _, err := verifyArchive(filepath.Join(opts.distDir, name), name, "linux", "arm64"); err == nil {
+	if _, _, err := verifyArchive(filepath.Join(opts.distDir, name), name, "linux", "arm64"); err == nil {
 		t.Error("架构或包名不符时应失败")
 	}
 	if !strings.Contains(out.String(), "SHA256SUMS 回读校验通过") {
 		t.Errorf("输出缺少校验和: %s", out.String())
+	}
+}
+
+// 发布依赖可复现构建：registry.json 中的 sha256 必须能在任意时间、任意目录重新构建得到。
+func TestPackIsReproducible(t *testing.T) {
+	var sums []string
+	for range 2 {
+		dir := t.TempDir() // 目录与文件 mtime 都不同
+		writeFiles(t, dir, map[string]string{
+			manifestName:    baseManifest + iframeUI,
+			"go.mod":        "module demo\n\ngo 1.27\n",
+			"main.go":       "package main\n\nfunc main() {}\n",
+			"ui/panel.html": "<html></html>",
+		})
+		if err := os.Chtimes(filepath.Join(dir, "ui/panel.html"), time.Time{}, time.Unix(int64(1e9+len(sums)), 0)); err != nil {
+			t.Fatal(err)
+		}
+		opts := demoOptions(t)
+		if err := run([]string{dir}, opts, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		p := filepath.Join(opts.distDir, "Demo-0.1.0-linux-amd64.tar.gz")
+		sum, err := fileSHA256(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sums = append(sums, sum)
+		checkFixedHeaders(t, p)
+	}
+	if sums[0] != sums[1] {
+		t.Errorf("两次打包的 sha256 不同: %v", sums)
+	}
+}
+
+// 发布者机器上的 Go 环境变量或 go env -w 设置不得改变产物。
+func TestPackIgnoresGoEnvironment(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		manifestName: baseManifest,
+		"go.mod":     "module demo\n\ngo 1.27\n",
+		"main.go":    "package main\n\nfunc main() { println(name) }\n",
+		"a.go":       "//go:build !custom\n\npackage main\n\nconst name = \"default\"\n",
+		"b.go":       "//go:build custom\n\npackage main\n\nconst name = \"custom\"\n",
+	})
+	pack := func(t *testing.T) string {
+		opts := demoOptions(t)
+		if err := run([]string{dir}, opts, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		sum, err := fileSHA256(filepath.Join(opts.distDir, "Demo-0.1.0-linux-amd64.tar.gz"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sum
+	}
+	want := pack(t)
+	for name, set := range map[string]func(t *testing.T){
+		"GOAMD64 环境变量": func(t *testing.T) { t.Setenv("GOAMD64", "v3") },
+		"GOFLAGS 环境变量": func(t *testing.T) { t.Setenv("GOFLAGS", "-tags=custom") },
+		"go env -w 配置": func(t *testing.T) {
+			f := filepath.Join(t.TempDir(), "env")
+			if err := os.WriteFile(f, []byte("GOAMD64=v3\nGOFLAGS=-tags=custom\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("GOENV", f)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			set(t)
+			if got := pack(t); got != want {
+				t.Errorf("产物受环境影响: %s != %s", got, want)
+			}
+		})
+	}
+}
+
+func checkFixedHeaders(t *testing.T, p string) {
+	t.Helper()
+	f, err := os.Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !gz.ModTime.IsZero() || gz.Name != "" || gz.Comment != "" {
+		t.Errorf("gzip 头不固定: %+v", gz.Header)
+	}
+	tr := tar.NewReader(gz)
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			return
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !h.ModTime.Equal(archiveTime) || h.Uid != 0 || h.Gid != 0 || h.Uname != "" || h.Gname != "" {
+			t.Errorf("tar 头不固定: %+v", h)
+		}
+	}
+}
+
+func TestRegistry(t *testing.T) {
+	t.Chdir(t.TempDir())
+	writeFiles(t, ".", map[string]string{
+		"go.mod":                     "module demo\n\ngo 1.27\n",
+		"plugins/demo/main.go":       "package main\n\nfunc main() {}\n",
+		"plugins/demo/manifest.yaml": baseManifest + "description: a<b\nmin_core_version: \"1.0.2\"\npermissions:\n  - kv:read\n",
+	})
+	dirs := []string{"plugins/demo"}
+	const stamp = "2026-01-02T03:04:05Z"
+
+	if _, err := buildRegistry(dirs, "dist", stamp); err == nil {
+		t.Fatal("dist/ 中没有包时应失败")
+	}
+	opts := options{distDir: "dist", goos: "linux", goarch: "amd64"}
+	if err := run([]string{"all"}, opts, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := buildRegistry(dirs, "dist", stamp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyRegistry(raw, dirs, "dist"); err != nil {
+		t.Fatal(err)
+	}
+	sum, err := fileSHA256("dist/Demo-0.1.0-linux-amd64.tar.gz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`"url": "https://github.com/lml249/mp-neo-go-plugins/releases/download/Demo-v0.1.0/Demo-0.1.0-linux-amd64.tar.gz"`,
+		`"sha256": "` + sum + `"`, `"updated_at": "` + stamp + `"`, `"description": "a<b"`, `"min_core_version": "1.0.2"`, `"kv:read"`,
+	} {
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("registry 缺少 %s:\n%s", want, raw)
+		}
+	}
+
+	for name, bad := range map[string]string{
+		"sha256 不符": strings.Replace(string(raw), sum, strings.Repeat("0", 64), 1),
+		"版本不符":      strings.Replace(string(raw), `"version": "0.1.0"`, `"version": "0.1.1"`, 1),
+		"未知字段":      strings.Replace(string(raw), `"plugins"`, `"x": 1, "plugins"`, 1),
+	} {
+		if verifyRegistry([]byte(bad), dirs, "dist") == nil {
+			t.Errorf("%s 时自检应失败", name)
+		}
+	}
+
+	// manifest 改了但没有重新打包。
+	writeFiles(t, ".", map[string]string{"plugins/demo/manifest.yaml": baseManifest + "description: changed\n"})
+	if _, err := buildRegistry(dirs, "dist", stamp); err == nil || !strings.Contains(err.Error(), "重新打包") {
+		t.Errorf("包过期时应失败，err=%v", err)
+	}
+}
+
+func TestRunRegistryKeepsPublishedVersionsImmutable(t *testing.T) {
+	t.Chdir(t.TempDir())
+	manifest := func(version string) string {
+		return strings.Replace(baseManifest, "version: 0.1.0", "version: "+version, 1)
+	}
+	source := func(msg string) string {
+		return "package main\n\nfunc main() { println(\"" + msg + "\") }\n"
+	}
+	writeFiles(t, ".", map[string]string{
+		"go.mod":                     "module demo\n\ngo 1.27\n",
+		"plugins/demo/main.go":       source("one"),
+		"plugins/demo/manifest.yaml": manifest("0.1.0"),
+	})
+	for _, args := range [][]string{
+		{"init", "-q"},
+		{"-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "x"},
+	} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	opts := options{distDir: "dist", goos: registryGOOS, goarch: registryGOARCH}
+	read := func() string {
+		raw, err := os.ReadFile(registryFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+
+	// 首次生成；dist/ 为空，说明会自行打包。
+	if err := runRegistry(opts, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	first := read()
+
+	// 同版本、同产物：通过且内容不变。
+	if err := runRegistry(opts, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(); got != first {
+		t.Errorf("重复生成的内容不同:\n%s", got)
+	}
+
+	// 同版本、只改源码：必须失败，且不动现有索引。
+	writeFiles(t, ".", map[string]string{"plugins/demo/main.go": source("two")})
+	if err := runRegistry(opts, io.Discard); err == nil || !strings.Contains(err.Error(), "该版本已发布，产物发生变化，请先升级版本号") {
+		t.Fatalf("err = %v", err)
+	}
+	if got := read(); got != first {
+		t.Errorf("失败时不应改写索引:\n%s", got)
+	}
+
+	// 升级版本号后写入新产物。
+	writeFiles(t, ".", map[string]string{"plugins/demo/manifest.yaml": manifest("0.1.1")})
+	if err := runRegistry(opts, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	sum, err := fileSHA256("dist/Demo-0.1.1-linux-amd64.tar.gz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := read(); !strings.Contains(got, `"version": "0.1.1"`) || !strings.Contains(got, sum) {
+		t.Errorf("新版本未写入:\n%s", got)
+	}
+}
+
+func TestCheckPublishedRejectsSizeChangeAndCorruptIndex(t *testing.T) {
+	index := func(size string) []byte {
+		return []byte(`{"plugins":[{"id":"Demo","version":"0.1.0","artifacts":{"linux/amd64":{"sha256":"aa","size":` + size + `}}}]}`)
+	}
+	if err := checkPublished(index("1"), index("1")); err != nil {
+		t.Error(err)
+	}
+	if checkPublished(index("1"), index("2")) == nil {
+		t.Error("size 变化时应失败")
+	}
+	if checkPublished([]byte("{"), index("1")) == nil {
+		t.Error("现有索引损坏时应失败，不能当作首次生成")
 	}
 }
 
@@ -219,7 +459,7 @@ func TestVerifyArchiveRejectsTampered(t *testing.T) {
 			if err := os.WriteFile(p, buf.Bytes(), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			_, err := verifyArchive(p, tc.archive, "linux", "amd64")
+			_, _, err := verifyArchive(p, tc.archive, "linux", "amd64")
 			if tc.wantErr == "" {
 				if err != nil {
 					t.Fatal(err)
