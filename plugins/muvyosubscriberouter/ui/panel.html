@@ -1,0 +1,685 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Muvyo 完结订阅分流</title>
+<style>
+  :root {
+    --bg: #f6f7f9;
+    --card: #ffffff;
+    --text: #1c2430;
+    --muted: #64748b;
+    --border: #e2e8f0;
+    --primary: #2563eb;
+    --primary-hover: #1d4ed8;
+    --ok: #16a34a;
+    --warn: #d97706;
+    --err: #dc2626;
+    --input-bg: #ffffff;
+    --code-bg: #f1f5f9;
+  }
+  :root[data-theme="dark"] {
+    --bg: #0f172a;
+    --card: #1e293b;
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --border: #334155;
+    --primary: #3b82f6;
+    --primary-hover: #2563eb;
+    --ok: #22c55e;
+    --warn: #f59e0b;
+    --err: #ef4444;
+    --input-bg: #0f172a;
+    --code-bg: #0b1220;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 16px;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    font-size: 14px;
+    line-height: 1.5;
+  }
+  .container { max-width: 1120px; margin: 0 auto; }
+  .header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+  .header h1 { margin: 0; font-size: 20px; font-weight: 600; }
+  .subtitle { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  button {
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--text);
+    padding: 7px 14px;
+    border-radius: 6px;
+    cursor: pointer;
+    font-size: 13px;
+    font-weight: 500;
+  }
+  button.primary {
+    background: var(--primary);
+    border-color: var(--primary);
+    color: #fff;
+  }
+  button.primary:hover { background: var(--primary-hover); }
+  button:disabled { opacity: 0.6; cursor: not-allowed; }
+  .tabs {
+    display: flex;
+    gap: 6px;
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 16px;
+  }
+  .tab {
+    padding: 8px 14px;
+    border: none;
+    border-bottom: 2px solid transparent;
+    background: transparent;
+    color: var(--muted);
+    border-radius: 0;
+  }
+  .tab.active {
+    color: var(--primary);
+    border-bottom-color: var(--primary);
+  }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 16px;
+    margin-bottom: 16px;
+  }
+  .card h2 { margin: 0 0 12px 0; font-size: 15px; font-weight: 600; }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+    gap: 12px;
+  }
+  .field { display: flex; flex-direction: column; gap: 4px; }
+  .field label { font-size: 12px; color: var(--muted); font-weight: 500; }
+  .field input[type="text"],
+  .field input[type="password"],
+  .field input[type="number"],
+  .field select {
+    width: 100%;
+    padding: 7px 10px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--input-bg);
+    color: var(--text);
+    font-size: 13px;
+  }
+  .checkbox-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 16px;
+    padding: 4px 0;
+  }
+  .checkbox-row label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+    cursor: pointer;
+  }
+  .banner {
+    padding: 10px 12px;
+    border-radius: 6px;
+    margin-bottom: 12px;
+    font-size: 13px;
+    display: none;
+  }
+  .banner.show { display: block; }
+  .banner.ok { background: rgba(22, 163, 74, 0.12); color: var(--ok); border: 1px solid rgba(22, 163, 74, 0.3); }
+  .banner.err { background: rgba(220, 38, 38, 0.12); color: var(--err); border: 1px solid rgba(220, 38, 38, 0.3); }
+  .banner.warn { background: rgba(217, 119, 6, 0.12); color: var(--warn); border: 1px solid rgba(217, 119, 6, 0.3); }
+  .stats {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+    gap: 10px;
+    margin-bottom: 14px;
+  }
+  .stat {
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 10px 12px;
+  }
+  .stat .label { font-size: 12px; color: var(--muted); }
+  .stat .val { font-size: 20px; font-weight: 600; margin-top: 2px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td {
+    text-align: left;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--border);
+    vertical-align: top;
+    word-break: break-word;
+  }
+  th { color: var(--muted); font-weight: 600; font-size: 12px; }
+  .badge {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+  }
+  .badge.ok { background: rgba(22, 163, 74, 0.15); color: var(--ok); }
+  .badge.warn { background: rgba(217, 119, 6, 0.15); color: var(--warn); }
+  .badge.muted { background: var(--code-bg); color: var(--muted); }
+  pre {
+    margin: 10px 0 0 0;
+    padding: 10px;
+    background: var(--code-bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    overflow-x: auto;
+    font-size: 12px;
+  }
+  .panel { display: none; }
+  .panel.active { display: block; }
+</style>
+</head>
+<body>
+<div class="container">
+  <div class="header">
+    <div>
+      <h1>Muvyo 完结订阅分流 (Go Plugin v1)</h1>
+      <div class="subtitle">已完结剧集（及可选电影）优先 115 转存 → 内封中文字幕门禁 → 云盘整理 → Emby 局部刷新，失败回退 PT</div>
+    </div>
+    <div class="actions">
+      <button id="btnHealth">健康检查</button>
+      <button id="btnScanNow">立即扫描订阅</button>
+      <button id="btnRefresh">刷新数据</button>
+    </div>
+  </div>
+
+  <div id="banner" class="banner"></div>
+
+  <div class="tabs">
+    <button class="tab active" data-tab="overview">状态与历史</button>
+    <button class="tab" data-tab="config">插件配置</button>
+    <button class="tab" data-tab="dryrun">Dry-Run 试跑</button>
+  </div>
+
+  <div id="panel-overview" class="panel active">
+    <div class="stats">
+      <div class="stat"><div class="label">分流成功</div><div class="val" id="statOk">0</div></div>
+      <div class="stat"><div class="label">待人工复核 (Staging)</div><div class="val" id="statReview">0</div></div>
+      <div class="stat"><div class="label">回退 PT</div><div class="val" id="statFallback">0</div></div>
+      <div class="stat"><div class="label">直接放行 PT</div><div class="val" id="statPass">0</div></div>
+    </div>
+
+    <div class="card">
+      <h2>待人工复核列表（Staging 保留，绝不自动删除）</h2>
+      <div id="reviewsEmpty" class="subtitle">当前无待人工复核条目。</div>
+      <table id="reviewsTable" style="display:none;">
+        <thead>
+          <tr><th>时间</th><th>订阅 / 标题</th><th>TMDB</th><th>Staging 路径</th><th>阻断原因</th></tr>
+        </thead>
+        <tbody id="reviewsBody"></tbody>
+      </table>
+    </div>
+
+    <div class="card">
+      <h2>最近处理历史（最多 100 条）</h2>
+      <div id="historyEmpty" class="subtitle">暂无处理记录。</div>
+      <table id="historyTable" style="display:none;">
+        <thead>
+          <tr><th>时间</th><th>标题</th><th>状态</th><th>原因</th></tr>
+        </thead>
+        <tbody id="historyBody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div id="panel-config" class="panel">
+    <form id="cfgForm">
+      <div class="card">
+        <h2>基础开关与轮询</h2>
+        <div class="checkbox-row">
+          <label><input type="checkbox" id="cfg_enabled"> 启用插件</label>
+          <label><input type="checkbox" id="cfg_dry_run"> 仅试跑 (Dry-Run)</label>
+          <label><input type="checkbox" id="cfg_notify"> 发送脱敏通知</label>
+          <label><input type="checkbox" id="cfg_handle_movies"> 支持电影分流</label>
+          <label><input type="checkbox" id="cfg_skip_best_version"> 跳过洗版</label>
+          <label><input type="checkbox" id="cfg_skip_version_rules"> 跳过多版本</label>
+          <label><input type="checkbox" id="cfg_allow_unverified_version_rules"> 宿主未返回 version_rules 时允许分流（确认未用多版本规则后开启）</label>
+          <label><input type="checkbox" id="cfg_allow_completed_latest_season"> 连载剧最新季静默完播</label>
+        </div>
+        <div class="grid" style="margin-top:10px;">
+          <div class="field"><label>轮询间隔（秒，最小 5）</label><input type="number" id="cfg_poll_interval_sec" min="5" max="3600"></div>
+          <div class="field"><label>最新季静默完播天数 (7-365)</label><input type="number" id="cfg_latest_season_quiet_days" min="7" max="365"></div>
+          <div class="field"><label>用户白名单（逗号分隔，空=全部）</label><input type="text" id="cfg_user_allowlist"></div>
+          <div class="field"><label>用户黑名单（逗号分隔）</label><input type="text" id="cfg_user_blocklist"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Muvyo / MV3 与 TMDB v3 连接</h2>
+        <div class="grid">
+          <div class="field"><label>Muvyo/MV3 地址</label><input type="text" id="cfg_mv_base_url" placeholder="http://mv3.example.local:7811"></div>
+          <div class="field"><label>Muvyo API Key（留空或保持掩码则不修改）</label><input type="password" id="cfg_mv_api_key"></div>
+          <div class="field">
+            <label>MV3 鉴权方式</label>
+            <select id="cfg_mv_auth_scheme">
+              <option value="x-api-key">X-API-Key</option>
+              <option value="bearer">Bearer Token</option>
+            </select>
+          </div>
+          <div class="field"><label>115 存储标识</label><input type="text" id="cfg_mv_storage" placeholder="115-default"></div>
+          <div class="field"><label>TMDB v3 API Key（缺失时保守放行 PT）</label><input type="password" id="cfg_tmdb_api_key"></div>
+          <div class="field"><label>TMDB API 域名</label><input type="text" id="cfg_tmdb_api_domain" placeholder="api.themoviedb.org"></div>
+          <div class="field"><label>TMDB 代理地址（可选）</label><input type="text" id="cfg_tmdb_proxy_url" placeholder="http://proxy:7890"></div>
+          <div class="field"><label>MV3 请求超时（秒）</label><input type="number" id="cfg_mv_timeout" min="5"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>路径守卫与字幕门禁</h2>
+        <div class="grid">
+          <div class="field"><label>115 Staging 根目录</label><input type="text" id="cfg_staging_root" placeholder="/mv_staging"></div>
+          <div class="field"><label>云盘整理根（勿追加 /series）</label><input type="text" id="cfg_cloud_organize_root" placeholder="/已整理"></div>
+          <div class="field"><label>MV3 STRM 根（勿填裸 /series）</label><input type="text" id="cfg_mv3_strm_root" placeholder="/strm"></div>
+          <div class="field"><label>本地 STRM 根（可选）</label><input type="text" id="cfg_local_strm_root"></div>
+          <div class="field"><label>Emby STRM 根（留空同本地 STRM）</label><input type="text" id="cfg_emby_strm_root"></div>
+          <div class="field">
+            <label>内封中文字幕门禁</label>
+            <select id="cfg_subtitle_policy">
+              <option value="auto">auto（外语须内封中字，中文音轨豁免）</option>
+              <option value="required">required（每集强制内封中字）</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>字幕门禁失败动作（不删 Staging）</label>
+            <select id="cfg_on_subtitle_gate_fail">
+              <option value="keep_paused">保持暂停等待人工复核 (keep_paused)</option>
+              <option value="fallback_pt">恢复订阅回退 PT (fallback_pt)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>分流成功后订阅动作</label>
+            <select id="cfg_on_success_action">
+              <option value="complete">写入历史并删除订阅 (complete)</option>
+              <option value="pause">保持暂停 (pause)</option>
+            </select>
+          </div>
+          <div class="field"><label>Muvyo v4 搜索引擎（逗号分隔）</label><input type="text" id="cfg_search_engines" placeholder="pansou"></div>
+          <div class="field"><label>旧版搜索频道（逗号分隔）</label><input type="text" id="cfg_search_channels"></div>
+          <div class="field"><label>最大候选数 (1-20)</label><input type="number" id="cfg_max_candidates" min="1" max="20"></div>
+          <div class="field"><label>最大目录钻取深度 (1-6)</label><input type="number" id="cfg_max_drill_depth" min="1" max="6"></div>
+        </div>
+        <div class="checkbox-row" style="margin-top:10px;">
+          <label><input type="checkbox" id="cfg_auto_refresh_emby"> 整理后局部刷新 Emby</label>
+          <label><input type="checkbox" id="cfg_trigger_strm_generate"> 显式触发 MV3 STRM 生成</label>
+        </div>
+        <div style="margin-top:14px;">
+          <button type="submit" class="primary" id="btnSaveCfg">保存配置</button>
+        </div>
+      </div>
+    </form>
+  </div>
+
+  <div id="panel-dryrun" class="panel">
+    <div class="card">
+      <h2>只读盘搜与候选预览（绝不转存或写入云盘）</h2>
+      <div class="grid">
+        <div class="field"><label>标题 *</label><input type="text" id="dr_title" placeholder="例如：绝命毒师"></div>
+        <div class="field"><label>原名（可选）</label><input type="text" id="dr_orig" placeholder="Breaking Bad"></div>
+        <div class="field"><label>TMDB ID *</label><input type="number" id="dr_tmdb" placeholder="1396"></div>
+        <div class="field">
+          <label>类型</label>
+          <select id="dr_kind">
+            <option value="tv">电视剧 (tv)</option>
+            <option value="movie">电影 (movie)</option>
+          </select>
+        </div>
+        <div class="field"><label>季号 (TV)</label><input type="number" id="dr_season" value="1" min="1"></div>
+        <div class="field"><label>预期集数（0=自动连续校验）</label><input type="number" id="dr_eps" value="0" min="0"></div>
+      </div>
+      <div style="margin-top:12px;">
+        <button class="primary" id="btnRunDry">执行 Dry-Run</button>
+      </div>
+      <pre id="dryRunOutput" style="display:none;"></pre>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+  const CHANNEL = 'mp-plugin-bridge';
+  const VERSION = 1;
+  let seq = 0;
+  const pending = new Map();
+
+  function setTheme(theme) {
+    const t = String(theme || '').toLowerCase();
+    document.documentElement.setAttribute('data-theme', t === 'dark' ? 'dark' : 'light');
+  }
+
+  function cleanSub(subPath) {
+    const raw = String(subPath || '').trim();
+    return '/' + raw.replace(/^\/+/, '');
+  }
+
+  window.addEventListener('message', function (ev) {
+    if (window.parent && window.parent !== window && ev.source !== window.parent) {
+      return;
+    }
+    const msg = ev.data;
+    if (!msg || typeof msg !== 'object' || msg.channel !== CHANNEL || msg.version !== VERSION) {
+      return;
+    }
+    if (msg.type === 'theme' || msg.event === 'theme') {
+      setTheme(msg.theme || (msg.payload && msg.payload.theme));
+      return;
+    }
+    if (msg.type === 'response' && msg.id && pending.has(msg.id)) {
+      const entry = pending.get(msg.id);
+      pending.delete(msg.id);
+      clearTimeout(entry.timer);
+      if (msg.ok !== true) {
+        const errMsg = typeof msg.error === 'string'
+          ? msg.error
+          : ((msg.error && msg.error.message) || 'bridge_error');
+        entry.reject(new Error(errMsg));
+        return;
+      }
+      const res = msg.data || {};
+      let parsed = null;
+      if (typeof res.body === 'string' && res.body.length > 0) {
+        try {
+          parsed = JSON.parse(res.body);
+        } catch (_e) {
+          parsed = { raw: res.body };
+        }
+      } else if (res.body && typeof res.body === 'object') {
+        parsed = res.body;
+      }
+      if (!res.ok || (typeof res.status === 'number' && res.status >= 400)) {
+        const detail = (parsed && (parsed.error || parsed.message)) || res.statusText || ('HTTP ' + res.status);
+        entry.reject(new Error(String(detail)));
+        return;
+      }
+      entry.resolve(parsed);
+    }
+  });
+
+  function bridgeCall(method, subPath, bodyObj) {
+    const upperMethod = String(method || 'GET').toUpperCase();
+    const path = cleanSub(subPath);
+    const headers = { 'Accept': 'application/json' };
+    let serializedBody;
+    if (upperMethod !== 'GET' && bodyObj !== undefined) {
+      headers['Content-Type'] = 'application/json';
+      serializedBody = typeof bodyObj === 'string' ? bodyObj : JSON.stringify(bodyObj);
+    }
+
+    if (window.parent && window.parent !== window) {
+      return new Promise(function (resolve, reject) {
+        const id = 'req_' + (++seq) + '_' + Date.now();
+        const timer = setTimeout(function () {
+          pending.delete(id);
+          reject(new Error('bridge_timeout'));
+        }, 25000);
+        pending.set(id, { resolve: resolve, reject: reject, timer: timer });
+        window.parent.postMessage({
+          channel: CHANNEL,
+          version: VERSION,
+          type: 'request',
+          id: id,
+          method: 'fetch',
+          payload: {
+            path: path,
+            method: upperMethod,
+            headers: headers,
+            body: serializedBody
+          }
+        }, '*');
+      });
+    }
+    const opts = { method: upperMethod, headers: headers };
+    if (serializedBody !== undefined) {
+      opts.body = serializedBody;
+    }
+    return fetch('.' + path, opts).then(function (r) { return r.json(); });
+  }
+
+  function showBanner(type, text) {
+    const el = document.getElementById('banner');
+    el.className = 'banner show ' + type;
+    el.textContent = text;
+  }
+
+  function el(tag, text, cls) {
+    const node = document.createElement(tag);
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    if (cls) node.className = cls;
+    return node;
+  }
+
+  function renderHistory(data) {
+    const history = Array.isArray(data && data.history) ? data.history : [];
+    const reviews = Array.isArray(data && data.manual_reviews) ? data.manual_reviews : [];
+    let ok = 0, fb = 0, pass = 0;
+    history.forEach(function (it) {
+      if (it.status === 'routed_ok') ok++;
+      else if (it.status === 'fallback_pt') fb++;
+      else if (it.status === 'passthrough_pt') pass++;
+    });
+    document.getElementById('statOk').textContent = ok;
+    document.getElementById('statReview').textContent = reviews.length;
+    document.getElementById('statFallback').textContent = fb;
+    document.getElementById('statPass').textContent = pass;
+
+    const revBody = document.getElementById('reviewsBody');
+    revBody.textContent = '';
+    if (reviews.length === 0) {
+      document.getElementById('reviewsEmpty').style.display = 'block';
+      document.getElementById('reviewsTable').style.display = 'none';
+    } else {
+      document.getElementById('reviewsEmpty').style.display = 'none';
+      document.getElementById('reviewsTable').style.display = 'table';
+      reviews.forEach(function (r) {
+        const tr = document.createElement('tr');
+        tr.appendChild(el('td', r.timestamp || ''));
+        tr.appendChild(el('td', '#' + (r.subscribe_id || '') + ' ' + (r.title || '') + ' (S' + String(r.season || 0).padStart(2, '0') + ')'));
+        tr.appendChild(el('td', r.tmdb_id || ''));
+        tr.appendChild(el('td', r.staging_path || '-'));
+        tr.appendChild(el('td', r.reason || ''));
+        revBody.appendChild(tr);
+      });
+    }
+
+    const histBody = document.getElementById('historyBody');
+    histBody.textContent = '';
+    if (history.length === 0) {
+      document.getElementById('historyEmpty').style.display = 'block';
+      document.getElementById('historyTable').style.display = 'none';
+    } else {
+      document.getElementById('historyEmpty').style.display = 'none';
+      document.getElementById('historyTable').style.display = 'table';
+      history.forEach(function (h) {
+        const tr = document.createElement('tr');
+        tr.appendChild(el('td', h.timestamp || ''));
+        tr.appendChild(el('td', h.title || ''));
+        const tdStatus = document.createElement('td');
+        const cls = h.status === 'routed_ok' ? 'ok' : (h.status === 'manual_review_staging' ? 'warn' : 'muted');
+        tdStatus.appendChild(el('span', h.status || '', 'badge ' + cls));
+        tr.appendChild(tdStatus);
+        tr.appendChild(el('td', h.reason || ''));
+        histBody.appendChild(tr);
+      });
+    }
+  }
+
+  function fillConfig(cfg) {
+    if (!cfg) return;
+    const bools = ['enabled', 'dry_run', 'notify', 'handle_movies', 'skip_best_version', 'skip_version_rules', 'allow_unverified_version_rules', 'allow_completed_latest_season', 'auto_refresh_emby', 'trigger_strm_generate'];
+    bools.forEach(function (k) {
+      const node = document.getElementById('cfg_' + k);
+      if (node) node.checked = Boolean(cfg[k]);
+    });
+    const scalars = ['poll_interval_sec', 'latest_season_quiet_days', 'mv_base_url', 'mv_api_key', 'mv_auth_scheme', 'mv_storage', 'tmdb_api_key', 'tmdb_api_domain', 'tmdb_proxy_url', 'mv_timeout', 'staging_root', 'cloud_organize_root', 'mv3_strm_root', 'local_strm_root', 'emby_strm_root', 'subtitle_policy', 'on_subtitle_gate_fail', 'on_success_action', 'max_candidates', 'max_drill_depth'];
+    scalars.forEach(function (k) {
+      const node = document.getElementById('cfg_' + k);
+      if (node) node.value = cfg[k] !== undefined && cfg[k] !== null ? String(cfg[k]) : '';
+    });
+    ['user_allowlist', 'user_blocklist', 'search_engines', 'search_channels'].forEach(function (k) {
+      const node = document.getElementById('cfg_' + k);
+      if (node) node.value = Array.isArray(cfg[k]) ? cfg[k].join(', ') : String(cfg[k] || '');
+    });
+  }
+
+  function collectConfig() {
+    const val = function (id) { return document.getElementById('cfg_' + id).value.trim(); };
+    const chk = function (id) { return document.getElementById('cfg_' + id).checked; };
+    const num = function (id, def) { const n = parseInt(val(id), 10); return isNaN(n) ? def : n; };
+    return {
+      enabled: chk('enabled'),
+      dry_run: chk('dry_run'),
+      notify: chk('notify'),
+      handle_movies: chk('handle_movies'),
+      skip_best_version: chk('skip_best_version'),
+      skip_version_rules: chk('skip_version_rules'),
+      allow_unverified_version_rules: chk('allow_unverified_version_rules'),
+      allow_completed_latest_season: chk('allow_completed_latest_season'),
+      auto_refresh_emby: chk('auto_refresh_emby'),
+      trigger_strm_generate: chk('trigger_strm_generate'),
+      poll_interval_sec: num('poll_interval_sec', 10),
+      latest_season_quiet_days: num('latest_season_quiet_days', 30),
+      user_allowlist: val('user_allowlist'),
+      user_blocklist: val('user_blocklist'),
+      mv_base_url: val('mv_base_url'),
+      mv_api_key: val('mv_api_key'),
+      mv_auth_scheme: val('mv_auth_scheme'),
+      mv_storage: val('mv_storage'),
+      tmdb_api_key: val('tmdb_api_key'),
+      tmdb_api_domain: val('tmdb_api_domain'),
+      tmdb_proxy_url: val('tmdb_proxy_url'),
+      mv_timeout: num('mv_timeout', 30),
+      staging_root: val('staging_root'),
+      cloud_organize_root: val('cloud_organize_root'),
+      mv3_strm_root: val('mv3_strm_root'),
+      local_strm_root: val('local_strm_root'),
+      emby_strm_root: val('emby_strm_root'),
+      subtitle_policy: val('subtitle_policy'),
+      on_subtitle_gate_fail: val('on_subtitle_gate_fail'),
+      on_success_action: val('on_success_action'),
+      search_engines: val('search_engines'),
+      search_channels: val('search_channels'),
+      max_candidates: num('max_candidates', 8),
+      max_drill_depth: num('max_drill_depth', 3)
+    };
+  }
+
+  async function loadAll() {
+    try {
+      const [cfgRes, histRes] = await Promise.all([
+        bridgeCall('GET', '/config'),
+        bridgeCall('GET', '/history')
+      ]);
+      if (cfgRes && cfgRes.config) fillConfig(cfgRes.config);
+      if (histRes) renderHistory(histRes);
+    } catch (e) {
+      showBanner('err', '加载数据失败：' + e.message);
+    }
+  }
+
+  document.querySelectorAll('.tab').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      document.querySelectorAll('.tab').forEach(function (b) { b.classList.remove('active'); });
+      document.querySelectorAll('.panel').forEach(function (p) { p.classList.remove('active'); });
+      btn.classList.add('active');
+      document.getElementById('panel-' + btn.getAttribute('data-tab')).classList.add('active');
+    });
+  });
+
+  document.getElementById('cfgForm').addEventListener('submit', async function (ev) {
+    ev.preventDefault();
+    try {
+      const res = await bridgeCall('PUT', '/config', collectConfig());
+      if (res && res.ok) {
+        fillConfig(res.config);
+        showBanner('ok', '配置已保存并热生效。');
+      } else {
+        const errs = (res && res.path_errors) ? ' (' + res.path_errors.join(', ') + ')' : '';
+        showBanner('err', '保存失败：' + ((res && res.error) || 'unknown') + errs);
+      }
+    } catch (e) {
+      showBanner('err', '保存异常：' + e.message);
+    }
+  });
+
+  document.getElementById('btnHealth').addEventListener('click', async function () {
+    try {
+      const res = await bridgeCall('GET', '/health');
+      const ok = Boolean(res && res.ok);
+      showBanner(ok ? 'ok' : 'warn', (ok ? '健康检查通过：' : '健康检查异常：') + JSON.stringify(res));
+    } catch (e) {
+      showBanner('err', '健康检查请求失败：' + e.message);
+    }
+  });
+
+  document.getElementById('btnScanNow').addEventListener('click', async function () {
+    try {
+      const res = await bridgeCall('POST', '/scan-now', {});
+      showBanner(res && res.ok ? 'ok' : 'warn', '扫描完成：' + JSON.stringify(res));
+      loadAll();
+    } catch (e) {
+      showBanner('err', '扫描失败：' + e.message);
+    }
+  });
+
+  document.getElementById('btnRefresh').addEventListener('click', loadAll);
+
+  document.getElementById('btnRunDry').addEventListener('click', async function () {
+    const out = document.getElementById('dryRunOutput');
+    out.style.display = 'block';
+    out.textContent = '执行中...';
+    try {
+      const res = await bridgeCall('POST', '/dry-run', {
+        title: document.getElementById('dr_title').value.trim(),
+        original_title: document.getElementById('dr_orig').value.trim(),
+        tmdb_id: parseInt(document.getElementById('dr_tmdb').value, 10) || 0,
+        media_kind: document.getElementById('dr_kind').value,
+        season: parseInt(document.getElementById('dr_season').value, 10) || 1,
+        expected_episodes: parseInt(document.getElementById('dr_eps').value, 10) || 0
+      });
+      out.textContent = JSON.stringify(res, null, 2);
+    } catch (e) {
+      out.textContent = '请求失败: ' + e.message;
+    }
+  });
+
+  function notifyResize() {
+    if (window.parent && window.parent !== window) {
+      const h = document.documentElement.scrollHeight || document.body.scrollHeight || 600;
+      window.parent.postMessage({ channel: CHANNEL, version: VERSION, type: 'resize', height: h }, '*');
+    }
+  }
+
+  // Notify host ready & detect system theme preference
+  if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+    setTheme('dark');
+  }
+  if (window.parent && window.parent !== window) {
+    window.parent.postMessage({ channel: CHANNEL, version: VERSION, type: 'ready' }, '*');
+    if (typeof ResizeObserver === 'function') {
+      const ro = new ResizeObserver(notifyResize);
+      ro.observe(document.body);
+    }
+    notifyResize();
+  }
+  loadAll();
+})();
+</script>
+</body>
+</html>

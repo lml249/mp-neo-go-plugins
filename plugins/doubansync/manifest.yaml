@@ -1,0 +1,46 @@
+# 修改自 ShowMak3r19/MoviePilot-Plugins@9d19539，2026-12-22 由 lml249 修改；GPL-3.0，见仓库根目录 LICENSE 与 UPSTREAM.md。
+api_version: 1
+runtime: binary
+id: DoubanSync
+storage_namespace: DoubanSync
+name: 豆瓣想看
+version: 1.1.0
+min_core_version: "1.0.0"
+description: 定时同步豆瓣用户想看 RSS 数据，经 TMDB 匹配与媒体库查重后自动添加订阅，可将豆瓣账号绑定到 Emby 用户（fork 自 ShowMak3r19/MoviePilot-Plugins，原移植自 jxxghp/MoviePilot-Plugins）。
+author: lml249 (fork of ShowMak3r19 / jxxghp)
+author_url: https://github.com/lml249/mp-neo-go-plugins
+label: 订阅,豆瓣,自动化
+order: 41
+auth_level: 1
+binary: doubansync
+permissions:
+  - kv:read
+  - kv:write
+  - config:read
+  - config:write
+  - metadata:read
+  - mediaserver:read
+  - subscribe:read
+  - subscribe:write
+  - notify:send
+resources:
+  max_memory_mb: 256
+http_proxy:
+  enabled: true
+  max_body_mb: 8
+  max_concurrency: 4
+cron_jobs:
+  - id: DoubanSyncJob
+    name: 豆瓣想看定时同步
+    expr: "*/30 * * * *"
+    action: /run
+    description: 定时拉取豆瓣想看 RSS 并自动查重添加订阅
+sidebar_nav:
+  - nav_key: main
+    title: 豆瓣想看
+    icon: bookmark
+    section: automation
+    permission: manage
+    order: 41
+ui:
+  mode: json_schema
